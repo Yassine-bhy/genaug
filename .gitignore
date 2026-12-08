@@ -1,0 +1,12 @@
+# The dataset: 6.5 GB of parquet files. It stays on this disk, never in git.
+bonemarrow_hf/
+
+# Files the code writes and can write again: decoded images, synthetic images.
+cache/
+synthetic/
+
+# Saved tensors and model weights are big. GitHub refuses files over 100 MB.
+*.pt
+
+# Python writes these by itself.
+__pycache__/
