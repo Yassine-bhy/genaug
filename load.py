@@ -1,3 +1,4 @@
+import csv
 from pathlib import Path
 import pyarrow.parquet as pq
 
@@ -26,4 +27,15 @@ def index():
                     where.append((str(file), row))
     assert len(names) == 171372, len(names)
     return names, labels, where
-    
+
+def split(names):
+    part_of={}
+    with open(SPLIT, newline="") as f:
+        for line in csv.DictReader(f):
+            part_of[line["name"]] = line["part"]
+    assert len(part_of)==len(names)
+    parts = {"train": [], "dev":[], "eval":[]}
+    for position, name in enumerate(names):
+        parts[part_of[name]].append(position)
+    assert len(parts["train"]) == 116_531 and len(parts["dev"]) == 20_565 and len(parts["eval"]) == 34_276
+    return parts
