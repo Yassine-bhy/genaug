@@ -1,6 +1,10 @@
 import csv
+import io
 from pathlib import Path
-import pyarrow.parquet as pq
+import pyarrow.parquet as pq # type: ignore
+import torch # type: ignore
+from PIL import Image
+from torchvision.transforms.functional import pil_to_tensor # type: ignore
 
 CLASSES = ["ABE","ART","BAS","BLA","EBO","EOS","FGC","HAC","KSC","LYI","LYT",
            "MMZ","MON","MYB","NGB","NGS","NIF","OTH","PEB","PLM","PMO"]
@@ -39,3 +43,42 @@ def split(names):
         parts[part_of[name]].append(position)
     assert len(parts["train"]) == 116_531 and len(parts["dev"]) == 20_565 and len(parts["eval"]) == 34_276
     return parts
+
+def decode(where, which, size):
+    slot_of_row={}
+    for slot, position in enumerate(which):
+        file, row = where[position]
+        slot_of_row.setdefault(file,{})[row]= slot
+        images = torch.empty(len(which), 3, size, size, dtype=torch.uint8)
+    for file, slots in slot_of_row.items():
+        row = 0
+        for batch in pq.ParquetFile(file).iter_batches(batch_size=1000, columns=["image.bytes"]):
+            for record in batch.to_pylist():
+                if row in slots:
+                    picture = Image.open(io.BytesIO(record["image"]["bytes"])).convert("RGB")
+                    picture = picture.resize((size, size), Image.BICUBIC)
+                    images[slots[row]] = pil_to_tensor(picture)
+                row += 1
+    return images
+
+def pool():
+    return None
+
+
+def load_part(part, size):
+    path = Path("cache") / f"{part}_{size}.pt"
+    if path.exists():
+        saved = torch.load(path)
+        return saved["images"], saved["labels"], saved["names"]
+    names, labels, where = index()
+    positions = split(names)[part]
+    if part == "train":
+        positions = pool(labels, positions)
+        assert len(positions) == 39_980, len(positions)
+    print(f"decoding {len(positions)} images of {part} at {size}x{size} (first time only)")
+    images = decode(where, positions, size)
+    labels = torch.tensor([labels[p] for p in positions])
+    names = [names[p] for p in positions]
+    path.parent.mkdir(exist_ok=True)
+    torch.save({"images": images, "labels": labels, "names": names}, path)
+    return images, labels, names
