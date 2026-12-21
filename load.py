@@ -61,9 +61,6 @@ def decode(where, which, size):
                 row += 1
     return images
 
-def pool():
-    return None
-
 
 def load_part(part, size):
     path = Path("cache") / f"{part}_{size}.pt"
@@ -82,3 +79,50 @@ def load_part(part, size):
     path.parent.mkdir(exist_ok=True)
     torch.save({"images": images, "labels": labels, "names": names}, path)
     return images, labels, names
+
+def by_class(labels, positions):
+    groups = {c: [] for c in range(len(CLASSES))}
+    for position in positions:
+        groups[labels[position]].append(position)
+    return groups
+
+
+
+def pool(labels, positions, cap=CAP, seed=CAP_SEED):
+    generator = torch.Generator().manual_seed(seed)
+    keep = []
+    for c, members in by_class(labels, positions).items():
+        order = torch.randperm(len(members), generator=generator)
+        keep += [members[i] for i in order[:cap].tolist()]
+    return sorted(keep)
+
+def cut(labels, positions, n, r):
+    generator= torch.Generator().manual_seed(r)
+    keep = []
+    for c, members in by_class(labels, positions).items():
+        if CLASSES[c] in STUDY:
+            order = torch.randperm(len(members), generator=generator)
+            members= [members[i] for i in order[:n].tolist()]
+        keep+= members
+    return sorted(keep)
+
+def removed(labels, positions, n, r):
+    kept = set(cut(labels, positions, n, r))
+    return [p for p in positions if CLASSES[labels[p]] in STUDY and p not in kept]
+
+if __name__ =="__main__":
+    names, labels, where= index()
+    parts = split(names)
+    train= pool(labels, parts["train"])
+    print(f"{len(names)} images, {len(CLASSES)} classes")
+    print(f"{'class':6}{'eval':>7}{'dev':>7}{'train':>7}{'pool':>7}")
+    groups = {part: by_class(labels, positions) for part, positions in parts.items()}
+    groups["pool"] = by_class(labels, train)
+    for c, code in enumerate(CLASSES):
+        counts = [len(groups[part][c]) for part in ("eval", "dev", "train", "pool")]
+        print(f"{code:6}" + "".join(f"{k:7}" for k in counts))
+    print(f"{'total':6}{len(parts['eval']):7}{len(parts['dev']):7}{len(parts['train']):7}{len(train):7}")
+    for n in N_VALUES:
+        print(f"pool at N = {n}: {len(cut(labels, train, n, 0))} images")
+    assert len(cut(labels, train, 50, 0)) == 34_080
+
