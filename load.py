@@ -33,6 +33,7 @@ def index():
     return names, labels, where
 
 def split(names):
+    """Read the frozen split file: {"train": positions, "dev": positions, "eval": positions}."""
     part_of={}
     with open(SPLIT, newline="") as f:
         for line in csv.DictReader(f):
@@ -45,6 +46,7 @@ def split(names):
     return parts
 
 def decode(where, which, size):
+    """Pixels of the images at positions `which`: uint8 (len(which), 3, size, size), resized, bicubic."""
     slot_of_row={}
     for slot, position in enumerate(which):
         file, row = where[position]
@@ -63,6 +65,8 @@ def decode(where, which, size):
 
 
 def load_part(part, size):
+    """returns images (uint8), labels and names of one part: "train" (= the capped pool),
+    "dev" or "eval" (D6). Decoded once, then read from cache/<part>_<size>.pt."""
     path = Path("cache") / f"{part}_{size}.pt"
     if path.exists():
         saved = torch.load(path)
@@ -81,6 +85,7 @@ def load_part(part, size):
     return images, labels, names
 
 def by_class(labels, positions):
+    """Group positions by class: {class number: [positions, in the order given]}."""
     groups = {c: [] for c in range(len(CLASSES))}
     for position in positions:
         groups[labels[position]].append(position)
@@ -89,6 +94,7 @@ def by_class(labels, positions):
 
 
 def pool(labels, positions, cap=CAP, seed=CAP_SEED):
+    """The training pool: at most `cap` images of each class, drawn once with `seed`"""
     generator = torch.Generator().manual_seed(seed)
     keep = []
     for c, members in by_class(labels, positions).items():
@@ -97,6 +103,8 @@ def pool(labels, positions, cap=CAP, seed=CAP_SEED):
     return sorted(keep)
 
 def cut(labels, positions, n, r):
+    """Positions kept for replicate r: study classes cut to n, every other class whole.
+    Each study class is permuted with seed r and its first n kept, so subsets are nested across n"""
     generator= torch.Generator().manual_seed(r)
     keep = []
     for c, members in by_class(labels, positions).items():
@@ -107,6 +115,7 @@ def cut(labels, positions, n, r):
     return sorted(keep)
 
 def removed(labels, positions, n, r):
+    """The study-class positions that cut() dropped"""
     kept = set(cut(labels, positions, n, r))
     return [p for p in positions if CLASSES[labels[p]] in STUDY and p not in kept]
 
