@@ -21,3 +21,4 @@ def resnet18(num_classes, normed = False):
     else:
         net.fc = nn.Linear(net.fc.in_features, num_classes)
     return net
+
