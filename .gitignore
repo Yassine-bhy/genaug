@@ -10,3 +10,6 @@ synthetic/
 
 # Python writes these by itself.
 __pycache__/
+
+# Training logs printed to files: they can be made again.
+logs/
