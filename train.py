@@ -8,7 +8,8 @@ import time
 import torch
 import torch.nn.functional as F
 
-from load import CLASSES, by_class, cut, load_part
+from load import CLASSES, STUDY, by_class, cut, load_part
+from metrics import confusion, summary
 from models import resnet18
 from transforms import to_input
 from utils import EMA, autocast, seed_everything
@@ -16,6 +17,7 @@ from utils import EMA, autocast, seed_everything
 EPOCHS, BATCH, LR, WEIGHT_DECAY, EMA_DECAY = 40, 64, 3e-4, 5e-2, 0.999 #following the protocol
 SMALL_EPOCHS, SMALL_TRAIN, SMALL_EVAL = 2, 150, 100 #for small runs
 C = len(CLASSES)
+STUDY_NUMBERS = [CLASSES.index(code) for code in STUDY]
 
 def first_per_class(labels, k):
     """position of the first k images of every class for small runs"""
@@ -40,7 +42,7 @@ def evaluation_set(args):
     images, labels, names = load_part("dev", args.size)
     if args.small:
         keep = first_per_class(labels, SMALL_EVAL)
-        images, labels, names = images[keep], labels[keep], names[keep]
+        images, labels, names = images[keep], labels[keep], [names[i] for i in keep]
     return images, labels, names
 
 def batch_order(labels, generator):
@@ -64,7 +66,9 @@ def predict(net, images, batch=256):
         preds.append(logits.argmax(dim=1).cpu())
     return torch.cat(preds)#removes the batch dimension
 
-def fit(images, labels, args, device, dev=None):
+def fit(images, labels, args, device, dev=None):   
+    """Train and return the final EMA network. One line per epoch, with the dev metrics when dev = (images, labels) is given."""
+
     epochs = SMALL_EPOCHS if args.small else EPOCHS
     net = resnet18(C).to(device, memory_format=torch.channels_last)
     ema = EMA(net, EMA_DECAY)
@@ -93,10 +97,13 @@ def fit(images, labels, args, device, dev=None):
         total_loss, correct = total_loss.item(), correct.item()
         if not math.isfinite(total_loss):
             raise SystemExit(f"the training loass is not finite at epoch {epoch}")#avoids a failing training epoch
+        row = {"epoch": epoch, "lr": lr, "train_loss": total_loss / len(labels),
+               "train_acc": correct / len(labels), "seconds": round(time.time() - start, 1)}
         message = ""
         if dev is not None:
             preds = predict(ema.net, dev[0])
-            message = f" | dev accuracy : {(dev[1]==preds).float().mean().item():.4f}"
+            row.update(summary(confusion(preds, dev[1], C), STUDY_NUMBERS))
+            message = f" | dev study-F1 {row['study_f1']:.4f} macro-F1 {row['macro_f1']:.4f}"
         print(f"epoch {epoch}/{epochs} | lr {lr:.2e} | loss {total_loss/len(labels):.4f} "
               f"acc {correct/len(labels):.4f}{message} | {round(time.time()-start, 1)} s", flush=True)
     return ema.net
@@ -120,7 +127,8 @@ if __name__=="__main__":
     start = time.time()
     net = fit(images, labels, args, device, (eval_images, eval_labels))
     preds = predict(net, eval_images)
-    accuracy = (preds == eval_labels).float().mean().item()
-    print(f"done in {time.time()-start:.0f}s | dev accuracy {accuracy:.4f}")
+    scores = summary(confusion(preds, eval_labels, C), STUDY_NUMBERS)
+    print(f"done in {time.time() - start:.0f} s | study-F1 {scores['study_f1']:.4f} "
+          f"(EOS {scores['f1_EOS']:.4f}, EBO {scores['f1_EBO']:.4f}) | macro-F1 {scores['macro_f1']:.4f}")
     if device.type == "cuda":
         print(f"peak GPU memory {torch.cuda.max_memory_allocated() / 2**30:.2f} GB")
