@@ -16,3 +16,6 @@ logs/
 
 .vscode/
 
+# Small runs (--small) only check that the code works; their numbers mean nothing.
+small/
+

@@ -51,7 +51,7 @@ def decode(where, which, size):
     for slot, position in enumerate(which):
         file, row = where[position]
         slot_of_row.setdefault(file,{})[row]= slot
-        images = torch.empty(len(which), 3, size, size, dtype=torch.uint8)
+    images = torch.empty(len(which), 3, size, size, dtype=torch.uint8)
     for file, slots in slot_of_row.items():
         row = 0
         for batch in pq.ParquetFile(file).iter_batches(batch_size=1000, columns=["image.bytes"]):
@@ -67,7 +67,7 @@ def decode(where, which, size):
 def load_part(part, size):
     """returns images (uint8), labels and names of one part: "train" (= the capped pool),
     "dev" or "eval". Decoded once, then read from cache/<part>_<size>.pt."""
-    path = Path("cache") / f"{part}_{size}.pt"
+    path = Path(__file__).parent / "cache" / f"{part}_{size}.pt"
     if path.exists():
         saved = torch.load(path)
         return saved["images"], saved["labels"], saved["names"]
