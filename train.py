@@ -7,6 +7,8 @@ writes one run folder: config.json, log.csv, predictions.csv, done.
 """
 
 
+
+
 import argparse
 import csv
 import math
@@ -14,18 +16,25 @@ from pathlib import Path
 import time
 
 import torch
-import torch.nn.functional as F
 
+from arms import COMPONENTS
 from load import CLASSES, STUDY, by_class, cut, load_part
 from metrics import confusion, summary
 from models import resnet18
-from transforms import to_input
+from transforms import to_input, augment
 from utils import EMA, autocast, seed_everything, is_done, mark_done, run_dir, save_json
+from losses import SMOOTHING, soft_cross_entropy, soft_targets
+
+
+
 
 EPOCHS, BATCH, LR, WEIGHT_DECAY, EMA_DECAY = 40, 64, 3e-4, 5e-2, 0.999 #following the protocol
 SMALL_EPOCHS, SMALL_TRAIN, SMALL_EVAL, SMALL_EMA_DECAY = 2, 150, 100, 0.9 #for small runs
 C = len(CLASSES)
 STUDY_NUMBERS = [CLASSES.index(code) for code in STUDY]
+
+
+
 
 def first_per_class(labels, k):
     """position of the first k images of every class for small runs"""
@@ -33,6 +42,10 @@ def first_per_class(labels, k):
     for members in by_class(labels.tolist(), range(len(labels))).values():
         keep += members[:k]
     return sorted(keep)
+
+
+
+
 
 def training_set(args):
     """training images(uint8) and labels, the pool cut to N"""
@@ -45,6 +58,9 @@ def training_set(args):
         images, labels = images[keep], labels[keep]
     return images, labels
 
+
+
+
 def evaluation_set(args):
     """images, labels and names to score"""
     part = "dev" if args.stage==0 else "eval"
@@ -54,15 +70,27 @@ def evaluation_set(args):
         images, labels, names = images[keep], labels[keep], [names[i] for i in keep]
     return images, labels, names
 
+
+
+
 def batch_order(labels, generator):
     """the order in which the epoch visits the training images, the shuffle"""
     return torch.randperm(len(labels), generator=generator)
 
-def make_batch(images, labels, batch, device):
+
+
+
+def make_batch(images, labels, batch, args,device):
     """network input and true labels of a training batch"""
-    x = to_input(images[batch].to(device))
+    x = to_input(augment(images[batch].to(device), args.components))
     y = labels[batch].to(device)
-    return x.contiguous(memory_format= torch.channels_last), y
+    smoothing = 0.0
+    if "smoothing" in args.components:
+        smoothing=SMOOTHING
+    targets = soft_targets(y, C, smoothing)
+    return x.contiguous(memory_format= torch.channels_last), y, targets
+
+
 
 @torch.no_grad()
 def predict(net, images, batch=256):
@@ -75,6 +103,9 @@ def predict(net, images, batch=256):
         preds.append(logits.argmax(dim=1).cpu())
     return torch.cat(preds)#removes the batch dimension
 
+
+
+
 def append_row(path, row):
     """Add one row (a dict) to a CSV file; write the header first if the file is new."""
     new = not path.exists() #before with open "a" cause it always exists afterwards
@@ -83,6 +114,10 @@ def append_row(path, row):
         if new:
             writer.writeheader()
         writer.writerow(row)
+
+
+
+
 
 def fit(images, labels, args, device, folder, dev=None):   
     """Train and return the final EMA network.
@@ -103,10 +138,10 @@ def fit(images, labels, args, device, folder, dev=None):
         total_loss = torch.zeros((), device=device)
         correct = torch.zeros((), device=device)
         for batch in batch_order(labels, generator).split(BATCH):
-            x, y = make_batch(images, labels, batch, device)
+            x, y, targets = make_batch(images, labels, batch,args, device)
             with autocast(device):
                 logits = net(x)
-            loss = F.cross_entropy(logits.float(), y) #on gpu to speed up, no loss.item() till the end of the epoch, ensure one sync per epoch
+            loss = soft_cross_entropy(logits.float(), targets) #on gpu to speed up, no loss.item() till the end of the epoch, ensure one sync per epoch
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             optimizer.step()
@@ -130,6 +165,10 @@ def fit(images, labels, args, device, folder, dev=None):
               f"| acc {correct/len(labels):.4f}{message} | {round(time.time()-start, 1)} s", flush=True)
     return ema.net
 
+
+
+
+
 def write_predictions(path, names, labels, preds):
     """predictions.csv: one row per scored image, name,label,pred"""
     with open(path, "w", newline="") as f:
@@ -137,6 +176,11 @@ def write_predictions(path, names, labels, preds):
         writer.writerow(["name", "label", "pred"])
         for name, label, pred in zip(names, labels.tolist(), preds.tolist()):
             writer.writerow([name, label, pred])
+
+
+
+
+
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Head 1: train a Resnet-18")
@@ -146,8 +190,12 @@ def parse_args():
     parser.add_argument("--tag", help="name the run folder <arm>-<tag> instead of <arm>-<config>")
     parser.add_argument("--save-weights", action="store_true", help="also save weights.pt")
     parser.add_argument("--size", type=int, default=128, help="study resolution S; 224 = G1 native")
+    parser.add_argument("--components", nargs="*", default=COMPONENTS, choices=COMPONENTS)
     parser.add_argument("--small", action="store_true", help="few images, 2 epochs")
     return parser.parse_args()
+
+
+
 
 def main():
     args = parse_args()
@@ -163,7 +211,7 @@ def main():
     images, labels = training_set(args)
     eval_images, eval_labels, eval_names = evaluation_set(args)
     counts = torch.bincount(labels, minlength=C).tolist()
-    config= dict(vars(args), folder=str(folder), device = str(device), train_images=len(labels),
+    config= dict(vars(args), folder=str(folder), device = str(device), train_images=len(labels),# dict(vars(args)) turns the namespace of args into a dict, and make a copy, instead of using vars(args) directly, which is not copy in itself
                   train_per_class=dict(zip(CLASSES, counts)), epochs=SMALL_EPOCHS if args.small else EPOCHS,
                   batch=BATCH, lr=LR, weight_decay=WEIGHT_DECAY, ema_decay=SMALL_EMA_DECAY if args.small else EMA_DECAY,
                   started=time.strftime("%Y-%m-%d %H:%M:%S"))
@@ -185,6 +233,9 @@ def main():
           f"(EOS {scores['f1_EOS']:.4f}, EBO {scores['f1_EBO']:.4f}) | macro-F1 {scores['macro_f1']:.4f}")
     if device.type == "cuda":
         print(f"peak GPU memory {torch.cuda.max_memory_allocated() / 2**30:.2f} GB")
+
+
+
 
 
 if __name__=="__main__":

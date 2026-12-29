@@ -57,7 +57,7 @@ def write_once(path, obj):
 def run_dir(head, stage, arm, config, size, n, r):
     """The folder of one run: results/head<head>/stage<stage>/<arm>-<config>/s<size>/n<n>/r<r>"""
     return Path("results") / f"head{head}" / f"stage{stage}" / f"{arm}-{config}" / f"s{size}" / f"n{n}" / f"r{r}"
-
+    
 def is_done(folder):
     """True if the run in `folder` finished: its `done` file exists."""
     return (Path(folder) / "done").exists()
